@@ -1,0 +1,573 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Planificador de viajes con LLM</title>
+<meta name="description" content="Prototipo funcional de un planificador de viajes personalizado que usa un modelo de lenguaje. La persona rellena sus preferencias y la página construye el prompt, recupera información de una base de conocimiento (RAG), genera un itinerario por días, lo pasa por controles de calidad y permite valorarlo o pedir cambios. Parecido a un asistente de viajes o un generador de itinerarios.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d1626);--panel:light-dark(#f4f7fc,#14203a);--ink:light-dark(#0f1b33,#eef2fb);--mute:light-dark(#4d5b78,#a9b6d3);--line:light-dark(#d9e1ef,#2a3a5c);--blue:#1d4fa3;--blue2:light-dark(#e6eefb,#1a2d52);--yel:#f5b700;--ok:light-dark(#127a46,#4fd18b);--bad:light-dark(#b42318,#ff8a80);--warn:light-dark(#9a6700,#f5c451)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:Outfit,Inter,sans-serif;line-height:1.1;margin:0}
+pre,.scroll{overflow-x:auto}code{overflow-wrap:anywhere}
+button,input,select,textarea{font:inherit;font-size:16px;color:inherit}
+button{cursor:pointer}:focus-visible{outline:3px solid var(--yel);outline-offset:2px}
+.wrap{max-width:1240px;margin:0 auto;padding:0 20px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.hero{background:var(--blue);color:#fff;padding:28px 0 22px;background-image:repeating-linear-gradient(45deg,rgba(255,255,255,.05) 0 14px,transparent 14px 28px)}
+.hero h1{font-size:clamp(30px,4.6vw,46px);font-weight:700}
+.hero p{max-width:70ch;margin:10px 0 0;color:#dbe6fb}
+.tag{display:inline-block;background:var(--yel);color:#1b1400;font-weight:600;font-size:13px;padding:3px 10px;border-radius:99px;margin-bottom:12px}
+.pipe{display:flex;flex-wrap:wrap;gap:8px;margin-top:20px;padding:0;list-style:none}
+.pipe li{flex:1 1 130px;background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.25);border-radius:10px;padding:8px 10px;font-size:14px;transition:background .3s}
+.pipe li b{display:block;font-family:Outfit;font-size:15px}
+.pipe li.on{background:var(--yel);color:#1b1400;border-color:var(--yel)}
+.pipe li.done{background:rgba(255,255,255,.22)}
+</style>
+<header class="hero">
+ <div class="wrap">
+  <span class="tag">Prototipo (MVP) · Generative AI</span>
+  <h1>Planificador de viajes personalizado con LLM</h1>
+  <p>Rellena tus preferencias y sigue cómo se construye el itinerario: prompt automático, recuperación de información (RAG), generación con el modelo, control de calidad y ajustes con tus comentarios.</p>
+  <ol class="pipe" id="pipe">
+   <li data-s="1"><b>1. Preferencias</b>Formulario</li>
+   <li data-s="2"><b>2. Prompt</b>Plantilla automática</li>
+   <li data-s="3"><b>3. RAG</b>BM25 + filtros</li>
+   <li data-s="4"><b>4. Generación</b>LLM o motor de reglas</li>
+   <li data-s="5"><b>5. Calidad</b>5 controles</li>
+   <li data-s="6"><b>6. Interfaz</b>Valorar y cambiar</li>
+  </ol>
+ </div>
+</header>
+
+<style>
+.main{display:grid;grid-template-columns:minmax(0,360px) minmax(0,1fr);gap:24px;padding:24px 20px 40px}
+@media(max-width:860px){.main{grid-template-columns:minmax(0,1fr)}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px}
+form h2{font-size:22px;margin-bottom:12px}
+label{display:block;font-weight:500;font-size:14px;margin:12px 0 4px}
+input[type=number],input[type=text],select,textarea{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:var(--bg)}
+textarea{min-height:64px;resize:vertical}
+.row2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
+.int{display:grid;grid-template-columns:minmax(0,1fr) 110px;gap:8px;align-items:center;margin:6px 0;font-size:15px}
+.int select{padding:7px 8px}
+.chk{display:flex;gap:8px;align-items:center;font-weight:400;margin:6px 0}
+.chk input{width:20px;height:20px}
+.go{width:100%;margin-top:16px;min-height:48px;border:0;border-radius:10px;background:var(--blue);color:#fff;font-weight:600;font-size:17px}
+.go:disabled{opacity:.6;cursor:wait}
+.hint{font-size:13px;color:var(--mute);margin:8px 0 0}
+input[type=range]{width:100%}
+</style>
+<main class="wrap main">
+<form class="card" id="f" autocomplete="off">
+ <h2>Tus preferencias</h2>
+ <label for="dest">Destino</label>
+ <select id="dest"><option value="lisboa">Lisboa (Portugal)</option><option value="otro" disabled>Otros destinos: próximamente</option></select>
+ <div class="row2">
+  <div><label for="dias">Días</label><input id="dias" type="number" min="1" max="5" value="4"></div>
+  <div><label for="pres">Presupuesto (€)</label><input id="pres" type="number" min="50" step="10" value="900"></div>
+ </div>
+ <p class="hint">Presupuesto para actividades, comidas y transporte local (sin vuelos ni alojamiento).</p>
+ <label>Intereses y prioridad</label>
+ <div id="ints"></div>
+ <label for="ritmo">Ritmo de viaje: <span id="ritmoV">3</span> de 5</label>
+ <input id="ritmo" type="range" min="1" max="5" value="3">
+ <label>Restricciones</label>
+ <label class="chk"><input type="checkbox" id="veg" checked> Dieta vegetariana</label>
+ <label class="chk"><input type="checkbox" id="coche" checked> Sin coche (transporte público o a pie)</label>
+ <label class="chk"><input type="checkbox" id="movil"> Movilidad reducida</label>
+ <label for="acomp">Acompañantes</label>
+ <select id="acomp"><option>Viaja sola</option><option>Viaja solo</option><option>En pareja</option><option>En familia con niños</option><option>Con amigos</option></select>
+ <label for="libre">Algo más que debamos saber</label>
+ <textarea id="libre">Me gustaría ver el atardecer en algún mirador.</textarea>
+ <button class="go" id="go" type="submit">Generar itinerario</button>
+ <p class="hint" id="modeHint"></p>
+ <details class="hint" style="margin-top:10px"><summary>Conectar el modelo de lenguaje (opcional)</summary>
+  <label for="key">Clave de API del proveedor del LLM</label>
+  <input id="key" type="password" autocomplete="off" placeholder="Solo se guarda mientras la página está abierta">
+  <button class="go" id="keyGo" type="button" style="min-height:40px;font-size:15px">Usar esta clave</button>
+  <span id="keyState"></span>
+ </details>
+</form>
+
+<style>
+.tabs{display:flex;gap:6px;overflow-x:auto;border-bottom:2px solid var(--line);margin-bottom:16px}
+.tabs button{flex:none;border:0;background:none;padding:10px 14px;min-height:44px;font-weight:600;color:var(--mute);border-bottom:3px solid transparent;margin-bottom:-2px}
+.tabs button[aria-selected=true]{color:var(--blue);border-color:var(--yel)}
+:root[data-theme=dark] .tabs button[aria-selected=true]{color:#9cc0ff}
+.pane[hidden]{display:none}
+.empty{padding:40px 20px;text-align:center;color:var(--mute);border:2px dashed var(--line);border-radius:14px}
+.sum{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.badge{display:inline-block;font-size:13px;font-weight:600;padding:4px 10px;border-radius:99px;background:var(--blue2);color:var(--ink)}
+.badge.ok{background:color-mix(in srgb,var(--ok) 18%,transparent);color:var(--ok)}
+.badge.bad{background:color-mix(in srgb,var(--bad) 18%,transparent);color:var(--bad)}
+.badge.warn{background:color-mix(in srgb,var(--warn) 20%,transparent);color:var(--warn)}
+.day{border:1px solid var(--line);border-radius:14px;margin-bottom:14px;overflow:hidden}
+.day h3{font-size:19px;padding:12px 16px;background:var(--blue2);display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.day h3 span{font-family:Inter;font-size:14px;font-weight:600}
+.it{display:grid;grid-template-columns:96px minmax(0,1fr) auto;gap:10px;padding:12px 16px;border-top:1px solid var(--line);align-items:start}
+.it .fr{font-weight:600;font-size:14px;color:var(--mute)}
+.it .nm{font-weight:600}
+.it .meta{font-size:13px;color:var(--mute)}
+.it .tip{font-size:14px;margin-top:2px}
+.it .pr{font-weight:600;text-align:right;white-space:nowrap}
+.acts{grid-column:2/4;display:flex;gap:6px;flex-wrap:wrap}
+.acts button{min-height:36px;padding:4px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);font-size:14px}
+.acts button.on{background:var(--ok);color:#fff;border-color:var(--ok)}
+.flag{color:var(--warn);font-weight:600}
+@media(max-width:560px){.it{grid-template-columns:minmax(0,1fr) auto}.it .fr{grid-column:1/3}.acts{grid-column:1/3}}
+.chat{display:flex;gap:8px;margin-top:6px}
+.chat input{flex:1}
+.chat button{min-height:44px;padding:0 16px;border:0;border-radius:9px;background:var(--blue);color:#fff;font-weight:600}
+.chat button:disabled{opacity:.5}
+pre{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px;font-size:13px;line-height:1.5;white-space:pre-wrap}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{text-align:left;padding:8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600;color:var(--mute)}
+.bar{height:8px;background:var(--line);border-radius:4px;overflow:hidden;min-width:60px}
+.bar i{display:block;height:100%;background:var(--blue)}
+.qc{display:grid;grid-template-columns:28px minmax(0,1fr);gap:4px 10px;padding:12px 0;border-bottom:1px solid var(--line)}
+.qc .ic{font-weight:700;font-size:18px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.kpi{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px}
+.kpi b{display:block;font-family:Outfit;font-size:32px;color:var(--blue)}
+:root[data-theme=dark] .kpi b{color:#9cc0ff}
+.kpi span{font-size:14px;color:var(--mute)}
+.copy{float:right;min-height:36px;padding:4px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);font-size:14px}
+.note{font-size:13px;color:var(--mute)}
+.log{font-size:14px;padding-left:18px}
+</style>
+<section>
+ <div class="tabs" role="tablist" id="tabs">
+  <button role="tab" data-t="itin" aria-selected="true">Itinerario</button>
+  <button role="tab" data-t="prompt" aria-selected="false">Prompt</button>
+  <button role="tab" data-t="rag" aria-selected="false">RAG</button>
+  <button role="tab" data-t="qc" aria-selected="false">Control de calidad</button>
+  <button role="tab" data-t="ft" aria-selected="false">Ajuste fino</button>
+  <button role="tab" data-t="kpi" aria-selected="false">Métricas</button>
+ </div>
+
+ <div class="pane" id="p-itin">
+  <div class="empty" id="itinEmpty">Pulsa <b>Generar itinerario</b> para crear tu plan. El ejemplo ya viene relleno con el caso de Laura: 4 días en Lisboa, 900 €, gastronomía y cultura, vegetariana y sin coche.</div>
+  <div id="itin"></div>
+  <div id="chatBox" hidden>
+   <label for="chatIn">Pide un cambio con tus palabras</label>
+   <div class="chat"><input id="chatIn" type="text" placeholder="Ej.: cambia la tarde del día 2 por algo al aire libre"><button id="chatGo" type="button">Aplicar</button></div>
+   <p class="hint" id="chatHint"></p>
+  </div>
+ </div>
+
+ <div class="pane" id="p-prompt" hidden>
+  <p class="note">Prompt que la aplicación construye a partir del formulario, con rol, especificidad, restricciones, formato, un ejemplo (<i>few-shot</i>) y el contexto que recupera la RAG.</p>
+  <button class="copy" type="button" data-copy="promptTxt">Copiar</button>
+  <pre id="promptTxt">Aún no se ha generado ningún prompt.</pre>
+ </div>
+
+ <div class="pane" id="p-rag" hidden>
+  <p class="note">Recuperación dispersa BM25 sobre la base de conocimiento, más filtros por restricciones. La puntuación final combina la relevancia BM25 con la prioridad de cada interés.</p>
+  <div id="rag" class="scroll"><p class="note">Aún no hay resultados.</p></div>
+ </div>
+
+ <div class="pane" id="p-qc" hidden>
+  <div id="qc"><p class="note">Aún no se ha evaluado ningún itinerario.</p></div>
+ </div>
+
+ <div class="pane" id="p-ft" hidden>
+  <p>En el MVP, el modelo ajustado se sustituye por el modelo base más un ejemplo en el prompt (<i>few-shot</i>). El conjunto de datos del ajuste fino ya está definido con este formato: un par perfil → itinerario por línea (JSONL), revisado por una persona experta y dividido en 80 % entrenamiento, 10 % validación y 10 % prueba.</p>
+  <button class="copy" type="button" data-copy="ftTxt">Copiar</button>
+  <pre id="ftTxt"></pre>
+  <p class="note">Registros de muestra para ilustrar el formato.</p>
+ </div>
+
+ <div class="pane" id="p-kpi" hidden>
+  <p class="note">Indicadores de esta sesión. En producción se medirían de forma agregada para todos los usuarios.</p>
+  <div class="kpis" id="kpis"></div>
+  <h3 style="margin:20px 0 8px;font-size:18px">Registro de comentarios</h3>
+  <ul class="log" id="log"><li class="note">Sin comentarios todavía.</li></ul>
+ </div>
+</section>
+</main>
+
+<style>
+footer{border-top:1px solid var(--line);padding:18px 0 28px;font-size:13px;color:var(--mute)}
+</style>
+<footer><div class="wrap">Base de conocimiento de demostración: lugares reales de Lisboa con precios y horarios orientativos, que deben confirmarse antes de viajar. Prototipo académico del MBA en Project Management con énfasis en IA, asignatura Generative AI.</div></footer>
+
+<script>
+{
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const eur = n => n.toLocaleString('es-ES', {minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2}) + ' €';
+
+/* ---------- Base de conocimiento (demo) ---------- */
+const KB = [
+ {id:'jeronimos',n:'Monasterio de los Jerónimos',k:'act',z:'Belém',c:'cultura',f:['mañana','tarde'],p:18,h:2,pop:1,acc:1,hor:'Mar-Dom 9:30-17:30',t:'monasterio manuelino patrimonio unesco historia arquitectura iglesia claustro',tip:'Compra la entrada combinada y llega a primera hora para evitar colas.'},
+ {id:'torre-belem',n:'Torre de Belém',k:'act',z:'Belém',c:'cultura',f:['mañana','tarde'],p:10,h:1,pop:1,acc:0,hor:'Horario por confirmar (posibles obras)',conf:0,t:'torre fortaleza historia rio tajo descubrimientos unesco',tip:'Si está cerrada por obras, el paseo exterior por la orilla merece la pena igualmente.'},
+ {id:'maat',n:'MAAT, Museo de Arte, Arquitectura y Tecnología',k:'act',z:'Belém',c:'cultura',f:['mañana','tarde'],p:11,h:1.5,pop:0,acc:1,hor:'Mié-Lun 10:00-19:00',t:'museo arte contemporaneo arquitectura tecnologia exposiciones tejado vistas rio',tip:'Sube a la cubierta del edificio: tiene vistas al Tajo gratis.'},
+ {id:'pasteis',n:'Degustación en Pastéis de Belém',k:'act',z:'Belém',c:'gastronomia',f:['mañana','tarde'],p:6,h:.5,pop:1,acc:1,hor:'Todos los días 8:00-23:00',t:'pasteles nata dulce tradicional gastronomia degustacion cafe vegetariano',tip:'Pide para tomar dentro: la cola de la barra para llevar es mucho más larga.'},
+ {id:'lx-factory',n:'LX Factory',k:'act',z:'Belém',c:'ocio',f:['tarde'],p:0,h:1.5,pop:0,acc:1,hor:'Todos los días, tiendas desde las 10:00',t:'antigua fabrica arte urbano tiendas librerias cafes ocio creativo gastronomia',tip:'Entra en la librería Ler Devagar, una de las más bonitas de la ciudad.'},
+ {id:'castelo',n:'Castillo de San Jorge',k:'act',z:'Alfama',c:'cultura',f:['mañana','tarde'],p:15,h:2,pop:1,acc:0,hor:'Todos los días 9:00-18:00',t:'castillo historia murallas miradores vistas ciudad medieval cultura',tip:'Las murallas tienen las mejores vistas del centro; lleva calzado cómodo.'},
+ {id:'tranvia28',n:'Recorrido en el tranvía 28',k:'act',z:'Alfama',c:'cultura',f:['mañana','tarde'],p:3.1,h:1,pop:1,acc:0,hor:'Todos los días 7:00-22:00',t:'tranvia historico recorrido barrios alfama graca estrela transporte cultura',tip:'Cógelo en Martim Moniz por la mañana temprano para ir sentada.'},
+ {id:'azulejo',n:'Museo Nacional del Azulejo',k:'act',z:'Alfama',c:'cultura',f:['mañana','tarde'],p:8,h:1.5,pop:0,acc:1,hor:'Mar-Dom 10:00-18:00',t:'museo azulejos arte ceramica portuguesa convento historia cultura',tip:'No te pierdas el panel de Lisboa antes del terremoto de 1755.'},
+ {id:'feira-ladra',n:'Mercadillo Feira da Ladra',k:'act',z:'Alfama',c:'cultura',f:['mañana'],p:0,h:1.5,pop:0,acc:0,hor:'Solo martes y sábados 9:00-18:00',t:'mercadillo mercado local antiguedades segunda mano barrio cultura local',tip:'Solo abre martes y sábados: encájalo en uno de esos días.'},
+ {id:'santa-luzia',n:'Mirador de Santa Luzia al atardecer',k:'act',z:'Alfama',c:'aire',f:['tarde','noche'],p:0,h:.5,pop:1,acc:1,hor:'Abierto siempre',t:'mirador atardecer vistas puesta de sol azulejos aire libre',tip:'Llega 30 minutos antes de la puesta de sol para coger sitio.'},
+ {id:'senhora-monte',n:'Mirador da Senhora do Monte',k:'act',z:'Alfama',c:'aire',f:['tarde','noche'],p:0,h:.5,pop:0,acc:0,hor:'Abierto siempre',t:'mirador atardecer vistas puesta de sol el mas alto aire libre tranquilo',tip:'Es el mirador más alto y menos concurrido: ideal para el atardecer.'},
+ {id:'baixa',n:'Paseo por la Baixa y la Praça do Comércio',k:'act',z:'Baixa-Chiado',c:'cultura',f:['mañana','tarde'],p:0,h:1.5,pop:1,acc:1,hor:'Abierto siempre',t:'paseo plaza comercio arco rua augusta arquitectura pombalina aire libre cultura',tip:'Termina en el Cais das Colunas, junto al río.'},
+ {id:'santa-justa',n:'Elevador de Santa Justa',k:'act',z:'Baixa-Chiado',c:'cultura',f:['mañana','tarde'],p:6,h:.5,pop:1,acc:1,hor:'Todos los días 7:30-21:00',t:'elevador hierro vistas mirador historia',tip:'Se puede llegar al mirador superior a pie desde el Chiado sin hacer cola.'},
+ {id:'bairro-alto',n:'Mirador de São Pedro de Alcântara y Bairro Alto',k:'act',z:'Bairro Alto',c:'aire',f:['tarde','noche'],p:0,h:1,pop:0,acc:1,hor:'Abierto siempre',t:'mirador vistas castillo atardecer ambiente nocturno barrio aire libre',tip:'Al anochecer el barrio se llena de ambiente en la calle.'},
+ {id:'estrela',n:'Jardim da Estrela y Basílica',k:'act',z:'Estrela',c:'aire',f:['mañana','tarde'],p:0,h:1,pop:0,acc:1,hor:'Todos los días 7:00-24:00',t:'jardin parque basilica aire libre tranquilo naturaleza local',tip:'Muy tranquilo y lejos de las rutas más turísticas.'},
+ {id:'gulbenkian',n:'Museo Calouste Gulbenkian y su jardín',k:'act',z:'Avenidas',c:'cultura',f:['mañana','tarde'],p:14,h:2,pop:0,acc:1,hor:'Mié-Lun 10:00-18:00',t:'museo arte coleccion jardin aire libre cultura pintura',tip:'El jardín es gratuito y perfecto para descansar después.'},
+ {id:'oceanario',n:'Oceanario de Lisboa',k:'act',z:'Parque das Nações',c:'ocio',f:['mañana','tarde'],p:25,h:2,pop:1,acc:1,hor:'Todos los días 10:00-19:00',t:'oceanario acuario naturaleza animales familia ocio',tip:'Compra la entrada online para no hacer cola.'},
+ {id:'ribera',n:'Ribera del Tajo y teleférico',k:'act',z:'Parque das Nações',c:'aire',f:['mañana','tarde'],p:6,h:1.5,pop:0,acc:1,hor:'Teleférico todos los días 11:00-19:00',t:'paseo rio tajo teleferico aire libre arquitectura moderna',tip:'El paseo junto al río es llano y muy agradable.'},
+ {id:'pena',n:'Palacio da Pena en Sintra (tren incluido)',k:'act',z:'Sintra',c:'cultura',f:['mañana'],p:25,h:4,pop:1,acc:0,hor:'Todos los días 9:30-18:30',t:'palacio romantico sintra bosque excursion cultura aire libre unesco',tip:'Tren desde Rossio (unos 40 min) y reserva la entrada con hora.'},
+ {id:'regaleira',n:'Quinta da Regaleira en Sintra',k:'act',z:'Sintra',c:'cultura',f:['tarde'],p:15,h:2,pop:1,acc:0,hor:'Todos los días 9:30-18:00',t:'jardines pozo iniciatico misterio palacio sintra cultura aire libre',tip:'Baja al pozo iniciático: es lo más especial de la visita.'},
+ {id:'cascais',n:'Paseo por Cascais y la costa (tren incluido)',k:'act',z:'Cascais',c:'aire',f:['mañana','tarde'],p:5,h:4,pop:0,acc:1,hor:'Tren cada 20 minutos desde Cais do Sodré',t:'playa costa mar paseo pueblo pesquero aire libre excursion',tip:'El tren va junto al mar: siéntate en el lado derecho.'},
+ {id:'arrabida',n:'Excursión en coche a la Sierra de Arrábida',k:'act',z:'Arrábida',c:'aire',f:['mañana'],p:35,h:6,pop:0,acc:0,car:1,hor:'Acceso libre',t:'sierra naturaleza playas calas excursion coche aire libre',tip:'Solo accesible cómodamente en coche.'},
+ {id:'cocina',n:'Taller de cocina portuguesa',k:'act',z:'Baixa-Chiado',c:'gastronomia',f:['mañana','tarde'],p:55,h:3,pop:0,acc:1,hor:'Con reserva previa',t:'taller clase cocina portuguesa gastronomia recetas experiencia vegetariano',tip:'Pide el menú vegetariano al reservar.'},
+ {id:'timeout',n:'Time Out Market (Mercado da Ribeira)',k:'res',z:'Baixa-Chiado',c:'gastronomia',f:['comida','cena'],p:18,veg:'opc',pop:1,acc:1,hor:'Todos los días 10:00-24:00',t:'mercado gastronomico puestos cocina portuguesa variedad opciones vegetarianas',tip:'Varios puestos tienen platos vegetarianos; ve antes de las 13:00.'},
+ {id:'ao26',n:'Ao 26 – Vegan Food Project',k:'res',z:'Baixa-Chiado',c:'gastronomia',f:['comida','cena'],p:22,veg:'si',pop:0,acc:1,hor:'Mar-Sáb comida y cena',t:'restaurante vegano vegetariano cocina portuguesa reinterpretada',tip:'Cocina portuguesa en versión vegana; conviene reservar.'},
+ {id:'foodtemple',n:'The Food Temple',k:'res',z:'Alfama',c:'gastronomia',f:['cena'],p:18,veg:'si',pop:0,acc:0,hor:'Mié-Dom cenas',t:'restaurante vegetariano vegano mouraria escaleras ambiente local',tip:'Mesas en una escalinata de la Mouraria: plan muy local.'},
+ {id:'cerejas',n:'Jardim das Cerejas (bufé vegetariano)',k:'res',z:'Baixa-Chiado',c:'gastronomia',f:['comida'],p:12,veg:'si',pop:0,acc:1,hor:'Todos los días comida y cena',t:'bufe vegetariano economico comida casera',tip:'Bufé libre vegetariano a buen precio.'},
+ {id:'psi',n:'PSI (Jardim Constantino)',k:'res',z:'Avenidas',c:'gastronomia',f:['comida'],p:16,veg:'si',pop:0,acc:1,hor:'Lun-Sáb comida y cena',t:'restaurante vegetariano jardin terraza tranquilo',tip:'Terraza en un jardín, muy tranquila.'},
+ {id:'ourique',n:'Mercado de Campo de Ourique',k:'res',z:'Estrela',c:'gastronomia',f:['comida','cena'],p:15,veg:'opc',pop:0,acc:1,hor:'Todos los días 10:00-23:00',t:'mercado gastronomico local barrio opciones vegetarianas',tip:'Más local y tranquilo que el Time Out Market.'},
+ {id:'fado',n:'Casa de fado con cena en Alfama',k:'res',z:'Alfama',c:'cultura',f:['cena'],p:50,veg:'opc',pop:1,acc:0,hor:'Cenas desde las 20:00, con reserva',t:'fado musica tradicional cena espectaculo cultura noche gastronomia',tip:'Avisa de que eres vegetariana al reservar.'},
+ {id:'ccb',n:'Cafetería-restaurante del Centro Cultural de Belém',k:'res',z:'Belém',c:'gastronomia',f:['comida'],p:14,veg:'opc',pop:0,acc:1,hor:'Todos los días comida',t:'restaurante cafeteria terraza opciones vegetarianas belem',tip:'Terraza con vistas al río y opciones vegetarianas.'},
+ {id:'churrasco',n:'Churrasquería tradicional en Belém',k:'res',z:'Belém',c:'gastronomia',f:['comida','cena'],p:20,veg:'no',pop:0,acc:1,hor:'Todos los días',t:'carne parrilla pollo churrasco tradicional',tip:'Especialidad en carnes a la brasa.'},
+ {id:'ramiro',n:'Cervejaria Ramiro (marisquería)',k:'res',z:'Avenidas',c:'gastronomia',f:['cena'],p:45,veg:'no',pop:1,acc:1,hor:'Mar-Dom 12:00-24:00',t:'marisco gambas cerveza marisqueria famosa',tip:'Una de las marisquerías más famosas de Lisboa.'},
+ {id:'naciones',n:'Restaurantes de la ribera de Parque das Nações',k:'res',z:'Parque das Nações',c:'gastronomia',f:['comida','cena'],p:18,veg:'opc',pop:0,acc:1,hor:'Todos los días',t:'restaurantes rio terraza variedad opciones vegetarianas',tip:'Varias terrazas junto al río con opciones vegetarianas.'},
+ {id:'sintra-cafe',n:'Cafetería en el centro histórico de Sintra',k:'res',z:'Sintra',c:'gastronomia',f:['comida'],p:14,veg:'opc',pop:0,acc:1,hor:'Todos los días',t:'cafeteria travesseiros queijadas sintra opciones vegetarianas',tip:'Prueba los travesseiros, el dulce típico de Sintra.'},
+ {id:'cascais-mar',n:'Restaurante frente al mar en Cascais',k:'res',z:'Cascais',c:'gastronomia',f:['comida'],p:20,veg:'opc',pop:0,acc:1,hor:'Todos los días',t:'restaurante mar playa terraza opciones vegetarianas',tip:'Pide mesa en la terraza.'},
+ {id:'petiscos',n:'Petiscos en el Bairro Alto',k:'res',z:'Bairro Alto',c:'gastronomia',f:['cena'],p:20,veg:'opc',pop:0,acc:0,hor:'Todos los días desde las 19:00',t:'tapas petiscos raciones ambiente nocturno opciones vegetarianas',tip:'Raciones para compartir y mucho ambiente.'}
+];
+const BY = Object.fromEntries(KB.map(d => [d.id, d]));
+const TRANSPORTE = 6.8; // pase diario de transporte público (orientativo)
+const ZG = {'Belém':'oeste','Baixa-Chiado':'centro','Alfama':'centro','Bairro Alto':'centro','Estrela':'centro','Avenidas':'centro','Parque das Nações':'este','Sintra':'Sintra','Cascais':'Cascais','Arrábida':'Arrábida'};
+const TRIP = new Set(['Sintra','Cascais','Arrábida']);
+const INTS = [['gastronomia','Gastronomía','alta'],['cultura','Cultura e historia','alta'],['aire','Aire libre y miradores','media'],['ocio','Ocio y compras','baja']];
+const PW = {alta:1, media:.6, baja:.3, no:0};
+
+/* ---------- Formulario ---------- */
+$('#ints').innerHTML = INTS.map(([k, l, v]) => `<div class="int"><span>${l}</span><select id="i-${k}" aria-label="Prioridad de ${l}">${['alta','media','baja','no'].map(o => `<option value="${o}"${o === v ? ' selected' : ''}>${o === 'no' ? 'No me interesa' : o[0].toUpperCase() + o.slice(1)}</option>`).join('')}</select></div>`).join('');
+$('#ritmo').addEventListener('input', e => $('#ritmoV').textContent = e.target.value);
+
+function prefs(){
+ const p = {dias: Math.min(5, Math.max(1, +$('#dias').value || 1)), pres: Math.max(50, +$('#pres').value || 50), ritmo: +$('#ritmo').value, veg: $('#veg').checked, coche: $('#coche').checked, movil: $('#movil').checked, acomp: $('#acomp').value, libre: $('#libre').value.trim(), ints: {}};
+ INTS.forEach(([k]) => p.ints[k] = $('#i-' + k).value);
+ p.limite = p.pres / p.dias;
+ p.maxAct = [0, 2, 2, 3, 4, 4][p.ritmo];
+ return p;
+}
+const slotsFor = p => {
+ const s = [['Mañana','act','mañana'],['Comida','res','comida'],['Tarde','act','tarde']];
+ if (p.maxAct >= 4) s.push(['Media tarde','act','tarde']);
+ s.push(['Cena','res','cena']);
+ if (p.maxAct >= 3) s.push(['Noche','act','noche']);
+ return s;
+};
+
+/* ---------- RAG: BM25 ---------- */
+const STOP = new Set('de la el en y a los las del con por para un una al lo que se su sus mas me o le es muy algun alguna'.split(' '));
+const tok = s => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').split(/[^a-zñ0-9]+/).filter(w => w.length > 2 && !STOP.has(w));
+const DOCS = KB.map(d => tok(`${d.n} ${d.t} ${d.z} ${d.c}`));
+const AVG = DOCS.reduce((a, d) => a + d.length, 0) / DOCS.length;
+const DF = {}; DOCS.forEach(d => new Set(d).forEach(w => DF[w] = (DF[w] || 0) + 1));
+function bm25(q){
+ const k1 = 1.4, b = .75, N = DOCS.length;
+ return DOCS.map(d => q.reduce((s, w) => {
+  const f = d.filter(x => x === w).length; if (!f) return s;
+  const idf = Math.log(1 + (N - DF[w] + .5) / (DF[w] + .5));
+  return s + idf * f * (k1 + 1) / (f + k1 * (1 - b + b * d.length / AVG));
+ }, 0));
+}
+const QW = {gastronomia:'gastronomia restaurante tradicional cocina degustacion', cultura:'cultura historia museo arte patrimonio', aire:'aire libre mirador vistas paseo atardecer', ocio:'ocio tiendas mercado'};
+function retrieve(p){
+ const parts = Object.entries(p.ints).filter(([, v]) => v !== 'no').map(([k]) => QW[k]);
+ if (p.veg) parts.push('vegetariano vegano');
+ parts.push(p.libre);
+ const q = tok(parts.join(' '));
+ const sc = bm25(q), mx = Math.max(...sc, 1);
+ const rows = KB.map((d, i) => {
+  const rel = sc[i] / mx;
+  const iw = d.k === 'res' ? (p.veg ? (d.veg === 'si' ? 1 : d.veg === 'opc' ? .7 : 0) : .8) : PW[p.ints[d.c]] ?? .3;
+  let why = '';
+  if (p.veg && d.k === 'res' && d.veg === 'no') why = 'No tiene opciones vegetarianas';
+  else if (p.coche && d.car) why = 'Requiere coche';
+  else if (p.movil && !d.acc) why = 'No es accesible';
+  else if (d.k === 'act' && p.ints[d.c] === 'no') why = 'Interés descartado';
+  return {d, bm: sc[i], rel, iw, score: .5 * rel + .5 * iw, why};
+ });
+ rows.sort((a, b) => b.score - a.score);
+ return {q, rows, ok: rows.filter(r => !r.why), out: rows.filter(r => r.why)};
+}
+
+/* ---------- Prompt ---------- */
+const EJEMPLO = `{"resumen":"Día tranquilo en Oporto centrado en cultura y vinos.","dias":[{"dia":1,"titulo":"Ribeira y bodegas","bloques":[{"franja":"Mañana","id":"livraria-lello","consejo":"Reserva entrada online."},{"franja":"Comida","id":"mercado-bolhao","consejo":"Ve antes de las 13:00."},{"franja":"Tarde","id":"bodegas-gaia","consejo":"Cruza a pie el puente Luis I."},{"franja":"Cena","id":"ribeira-tasca","consejo":"Pide mesa junto al río."}]}]}`;
+function buildPrompt(p, ctx){
+ const ints = INTS.map(([k, l]) => `${l}: ${p.ints[k]}`).join('; ');
+ const restr = [p.veg && 'dieta vegetariana', p.coche && 'sin coche (transporte público o a pie)', p.movil && 'movilidad reducida (solo lugares accesibles)'].filter(Boolean).join('; ') || 'ninguna';
+ const lines = ctx.map(r => `- id=${r.d.id} | ${r.d.n} | ${r.d.k === 'res' ? 'restaurante' : 'actividad'} | zona ${r.d.z} | franjas: ${r.d.f.join('/')} | ${eur(r.d.p)} | ${r.d.hor}${r.d.conf === 0 ? ' | DATO NO CONFIRMADO' : ''}`).join('\n');
+ return `Actúa como un planificador de viajes experto en Portugal.
+Crea un itinerario de ${p.dias} día${p.dias > 1 ? 's' : ''} en Lisboa. Viajero: ${p.acomp.toLowerCase()}.
+Presupuesto: ${eur(p.pres)} sin vuelos ni alojamiento (límite diario ${eur(p.limite)}, incluido el pase de transporte de ${eur(TRANSPORTE)}).
+Intereses y prioridad: ${ints}.
+Restricciones: ${restr}.
+Ritmo: ${p.ritmo} de 5, con un máximo de ${p.maxAct} actividades al día (los restaurantes no cuentan).
+Petición libre del viajero: "${p.libre || 'ninguna'}".
+Franjas de cada día, en este orden: ${slotsFor(p).map(s => s[0]).join(', ')}.
+Reglas:
+1. Usa SOLO los lugares del CONTEXTO, citando su id. No inventes lugares, horarios ni precios.
+2. En las franjas Comida y Cena usa solo restaurantes; en el resto, solo actividades compatibles con la franja.
+3. Agrupa cada día por zonas cercanas y no repitas ningún lugar.
+4. Mezcla lugares muy conocidos con otros más locales.
+5. Si un dato está marcado como NO CONFIRMADO, dilo en el consejo.
+Tono: cercano y práctico, un consejo útil por bloque (máximo 20 palabras).
+Formato: devuelve SOLO JSON con esta estructura, igual que el ejemplo.
+EJEMPLO (otro destino):
+${EJEMPLO}
+CONTEXTO RECUPERADO (RAG):
+${lines}`;
+}
+
+/* ---------- Generación con reglas (sin LLM) ---------- */
+const prox = (a, b) => a === b ? 1 : ZG[a] === ZG[b] ? .6 : .15;
+function genRules(p, R){
+ const used = new Set(), dias = [];
+ let pop = 0, tot = 0;
+ for (let n = 1; n <= p.dias; n++){
+  let zone = null, cost = TRANSPORTE; const bl = [];
+  for (const [fr, k, slot] of slotsFor(p)){
+   const night = slot === 'cena' || slot === 'noche';
+   const cands = R.ok.filter(r => r.d.k === k && r.d.f.includes(slot) && !used.has(r.d.id));
+   let best = null, bs = -1;
+   for (const r of cands){
+    let s = r.score;
+    if (zone){ const pz = prox(zone, r.d.z); s *= TRIP.has(zone) && !night ? (r.d.z === zone ? 1 : .05) : TRIP.has(zone) && night ? (ZG[r.d.z] === 'centro' ? 1 : .1) : pz; }
+    else if (TRIP.has(r.d.z) && n === 1) s *= .7;
+    if (r.d.pop && tot && pop / tot >= .5) s *= .7;
+    if (cost + r.d.p > p.limite) s *= .05;
+    if (s > bs){ bs = s; best = r; }
+   }
+   if (!best) continue;
+   used.add(best.d.id); tot++; if (best.d.pop) pop++;
+   cost += best.d.p; if (!night) zone = best.d.z;
+   bl.push({franja: fr, id: best.d.id, consejo: best.d.tip});
+  }
+  dias.push({dia: n, titulo: diaTitulo(bl), bloques: bl});
+ }
+ return {resumen: 'Itinerario generado por el motor de reglas a partir de los resultados de la RAG.', dias};
+}
+function diaTitulo(bl){
+ const zs = [...new Set(bl.filter(b => b.franja !== 'Cena' && b.franja !== 'Noche').map(b => BY[b.id]?.z).filter(Boolean))];
+ return zs.slice(0, 2).join(' y ') || 'Día libre';
+}
+
+/* ---------- Control de calidad ---------- */
+function qc(it, p){
+ const res = [], bad = new Set(), warn = new Set();
+ const days = it.dias.map(d => ({d, items: d.bloques.map(b => ({b, x: BY[b.id]}))}));
+ // 1 Hechos
+ const fake = days.flatMap(({items}) => items.filter(i => !i.x).map(i => i.b.id));
+ const unconf = days.flatMap(({items}) => items.filter(i => i.x && i.x.conf === 0).map(i => i.x.n));
+ fake.forEach(id => bad.add(id));
+ days.flatMap(({items}) => items).filter(i => i.x && i.x.conf === 0).forEach(i => warn.add(i.b.id));
+ res.push({n: 'Verificación de hechos', ok: !fake.length, w: unconf.length > 0, det: fake.length ? `Lugares que no están en las fuentes: ${fake.join(', ')}` : unconf.length ? `Todos los lugares están en las fuentes. Marcado «por confirmar»: ${unconf.join(', ')}` : 'Todos los lugares, horarios y precios coinciden con las fuentes recuperadas.'});
+ // 2 Presupuesto
+ const over = [];
+ days.forEach(({d, items}) => {
+  const c = TRANSPORTE + items.reduce((a, i) => a + (i.x?.p || 0), 0); d.coste = c;
+  if (c > p.limite + .01){ over.push(`día ${d.dia}: ${eur(c)}`); const m = items.filter(i => i.x).sort((a, b) => b.x.p - a.x.p)[0]; if (m) bad.add(m.b.id); }
+ });
+ res.push({n: 'Presupuesto', ok: !over.length, det: over.length ? `Superan el límite diario de ${eur(p.limite)}: ${over.join('; ')}` : `Ningún día supera el límite de ${eur(p.limite)}.`});
+ // 3 Restricciones
+ const rv = [];
+ days.forEach(({items}) => items.forEach(({b, x}) => { if (!x) return;
+  if (p.veg && x.k === 'res' && x.veg === 'no'){ rv.push(`${x.n} (sin opciones vegetarianas)`); bad.add(b.id); }
+  if (p.coche && x.car){ rv.push(`${x.n} (requiere coche)`); bad.add(b.id); }
+  if (p.movil && !x.acc){ rv.push(`${x.n} (no accesible)`); bad.add(b.id); }
+ }));
+ res.push({n: 'Restricciones del usuario', ok: !rv.length, det: rv.length ? rv.join('; ') : 'Se respetan la dieta, el transporte y la movilidad indicados.'});
+ // 4 Coherencia
+ const seen = new Set(), ch = [];
+ days.forEach(({d, items}) => {
+  const acts = items.filter(i => i.x && i.x.k === 'act').length;
+  if (acts > p.maxAct) ch.push(`día ${d.dia}: ${acts} actividades (máximo ${p.maxAct})`);
+  items.forEach(({b, x}) => { if (!x) return;
+   if (seen.has(b.id)){ ch.push(`${x.n} se repite`); bad.add(b.id); } seen.add(b.id);
+   const k = /Comida|Cena/.test(b.franja) ? 'res' : 'act';
+   if (x.k !== k){ ch.push(`${x.n} no encaja en la franja ${b.franja}`); bad.add(b.id); }
+  });
+ });
+ res.push({n: 'Coherencia', ok: !ch.length, det: ch.length ? ch.join('; ') : 'Sin lugares repetidos, franjas correctas y ritmo respetado.'});
+ // 5 Sesgos y diversidad
+ const all = days.flatMap(({items}) => items.filter(i => i.x)), pp = all.filter(i => i.x.pop).length / Math.max(1, all.length);
+ const zs = new Set(all.map(i => i.x.z)).size, minZ = Math.min(p.dias + 1, 5);
+ const okD = pp <= .6 && zs >= minZ;
+ res.push({n: 'Sesgos y diversidad', ok: okD, det: `${Math.round(pp * 100)} % de lugares muy turísticos (máximo 60 %) y ${zs} zonas distintas (mínimo ${minZ}).`});
+ return {res, bad, warn, pass: res.every(r => r.ok)};
+}
+
+/* ---------- Reparación y sustitución ---------- */
+function substitute(it, p, R, dIdx, bIdx){
+ const day = it.dias[dIdx], b = day.bloques[bIdx];
+ const k = /Comida|Cena/.test(b.franja) ? 'res' : 'act';
+ const slot = {Mañana:'mañana', Comida:'comida', Tarde:'tarde', 'Media tarde':'tarde', Cena:'cena', Noche:'noche'}[b.franja];
+ const used = new Set(it.dias.flatMap(d => d.bloques.map(x => x.id)));
+ const others = day.bloques.filter((_, i) => i !== bIdx).reduce((a, x) => a + (BY[x.id]?.p || 0), TRANSPORTE);
+ const ref = BY[day.bloques[Math.max(0, bIdx - 1)]?.id]?.z || BY[b.id]?.z;
+ const c = R.ok.filter(r => r.d.k === k && r.d.f.includes(slot) && !used.has(r.d.id) && others + r.d.p <= p.limite)
+  .map(r => ({r, s: r.score * (ref ? prox(ref, r.d.z) : 1)})).sort((a, x) => x.s - a.s)[0];
+ if (!c) return false;
+ day.bloques[bIdx] = {franja: b.franja, id: c.r.d.id, consejo: c.r.d.tip};
+ return true;
+}
+function repair(it, p, R){
+ for (let n = 0; n < 3; n++){
+  const q = qc(it, p); if (q.pass) return q;
+  let changed = false;
+  it.dias.forEach((d, i) => d.bloques.forEach((b, j) => { if (q.bad.has(b.id) && substitute(it, p, R, i, j)) changed = true; }));
+  if (!changed) return q;
+ }
+ return qc(it, p);
+}
+
+/* ---------- LLM ---------- */
+// Modo LLM opcional: la clave de API solo se guarda en memoria mientras la página está abierta.
+let apiKey = '';
+const llmOn = () => !!apiKey;
+function setHint(){ $('#modeHint').textContent = llmOn() ? 'Modelo de lenguaje conectado: la generación usará el LLM.' : 'Sin clave de API: se usará el motor de reglas sobre los mismos datos recuperados por la RAG.'; }
+setHint();
+$('#keyGo').addEventListener('click', () => { apiKey = $('#key').value.trim(); $('#key').value = ''; $('#keyState').textContent = apiKey ? 'Clave cargada para esta sesión.' : 'Sin clave.'; setHint(); });
+async function askJSON(prompt){
+ const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent', {method: 'POST', headers: {'content-type': 'application/json', 'x-goog-api-key': apiKey}, body: JSON.stringify({contents: [{role: 'user', parts: [{text: prompt}]}], generationConfig: {responseMimeType: 'application/json', maxOutputTokens: 8192, thinkingConfig: {thinkingLevel: 'LOW'}}})});
+ if (!r.ok) throw new Error('API ' + r.status);
+ const j = await r.json(), t = (j.candidates?.[0]?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join(''), a = t.indexOf('{'), z = t.lastIndexOf('}');
+ return JSON.parse(t.slice(a, z + 1));
+}
+function clean(it){
+ if (!it || !Array.isArray(it.dias)) throw new Error('formato');
+ return {resumen: String(it.resumen || ''), dias: it.dias.map((d, i) => ({dia: i + 1, titulo: String(d.titulo || ''), bloques: (d.bloques || []).map(b => ({franja: String(b.franja || ''), id: String(b.id || ''), consejo: String(b.consejo || '')}))}))};
+}
+
+/* ---------- Estado, métricas y render ---------- */
+const S = {it: null, p: null, R: null, mode: '', q: null, likes: {}, M: {gen: 0, ms: 0, first: 0, subs: 0, chats: 0, likes: 0, dislikes: 0}, log: []};
+function stage(n){ document.querySelectorAll('#pipe li').forEach(li => { const s = +li.dataset.s; li.className = s < n ? 'done' : s === n ? 'on' : ''; }); }
+const wait = ms => new Promise(r => setTimeout(r, ms));
+
+function renderRAG(R){
+ const top = R.rows.slice(0, 18);
+ $('#rag').innerHTML = `<p class="note">Consulta tokenizada: <code>${esc(R.q.join(' '))}</code>. ${R.ok.length} documentos superan los filtros y ${R.out.length} se descartan.</p>
+ <table class="stack"><thead><tr><th>Documento</th><th>Zona</th><th>BM25</th><th>Puntuación</th><th>Estado</th></tr></thead><tbody>${top.map(r => `<tr><td>${esc(r.d.n)}</td><td>${esc(r.d.z)}</td><td>${r.bm.toFixed(2)}</td><td><div class="bar" title="${r.score.toFixed(2)}"><i style="width:${Math.round(r.score * 100)}%"></i></div></td><td>${r.why ? `<span class="badge bad">${esc(r.why)}</span>` : '<span class="badge ok">Al contexto</span>'}</td></tr>`).join('')}</tbody></table>
+ ${R.out.length ? `<p class="note">Descartados por las restricciones: ${R.out.map(r => esc(r.d.n)).join(', ')}.</p>` : ''}`;
+}
+function renderQC(q, note){
+ $('#qc').innerHTML = `<div class="sum"><span class="badge ${q.pass ? 'ok' : 'bad'}">${q.pass ? 'Supera los 5 controles' : 'No supera todos los controles'}</span>${note ? `<span class="note">${esc(note)}</span>` : ''}</div>` +
+  q.res.map(r => `<div class="qc"><span class="ic" style="color:var(${r.ok ? (r.w ? '--warn' : '--ok') : '--bad'})">${r.ok ? (r.w ? '!' : '✓') : '✗'}</span><div><b>${esc(r.n)}</b><div class="note">${esc(r.det)}</div></div></div>`).join('');
+}
+function renderItin(){
+ const {it, p, q} = S;
+ $('#itinEmpty').hidden = true;
+ const total = it.dias.reduce((a, d) => a + (d.coste || 0), 0);
+ $('#itin').innerHTML = `<div class="sum"><span class="badge">${esc(S.mode)}</span><span class="badge ${q.pass ? 'ok' : 'bad'}">${q.pass ? 'Control de calidad superado' : 'Revisar control de calidad'}</span><span class="badge">Total ${eur(total)} de ${eur(p.pres)}</span></div>
+ ${it.resumen ? `<p>${esc(it.resumen)}</p>` : ''}` +
+ it.dias.map((d, i) => `<article class="day"><h3>Día ${d.dia}${d.titulo ? ' · ' + esc(d.titulo) : ''}<span>${eur(d.coste || 0)} · límite ${eur(p.limite)}</span></h3>${d.bloques.map((b, j) => { const x = BY[b.id]; const key = `${i}-${j}-${b.id}`; return `<div class="it"><div class="fr">${esc(b.franja)}</div><div><div class="nm">${esc(x ? x.n : b.id)}</div><div class="meta">${x ? `${esc(x.z)} · ${esc(x.hor)}` : 'No está en las fuentes'}${x && x.conf === 0 ? ' · <span class="flag">por confirmar</span>' : ''}</div>${b.consejo ? `<div class="tip">${esc(b.consejo)}</div>` : ''}</div><div class="pr">${x ? eur(x.p) : '—'}</div><div class="acts"><button type="button" data-like="${esc(key)}" class="${S.likes[key] ? 'on' : ''}">Me gusta</button><button type="button" data-sub="${i},${j}">Cambiar por otra opción</button></div></div>`; }).join('')}<div class="it"><div class="fr">Transporte</div><div class="meta">Pase diario de transporte público</div><div class="pr">${eur(TRANSPORTE)}</div></div></article>`).join('');
+ $('#chatBox').hidden = false;
+ $('#chatIn').disabled = $('#chatGo').disabled = !llmOn();
+ $('#chatHint').textContent = llmOn() ? '' : 'Los cambios con lenguaje natural necesitan el modelo de lenguaje. Puedes usar «Cambiar por otra opción» en cada bloque.';
+}
+function renderKPI(){
+ const M = S.M, r = M.likes + M.dislikes;
+ const k = [[M.gen, 'Itinerarios generados'], [M.gen ? (M.ms / M.gen / 1000).toLocaleString('es-ES', {maximumFractionDigits: 1}) + ' s' : '—', 'Tiempo medio de generación'], [M.gen ? Math.round(M.first / M.gen * 100) + ' %' : '—', 'Superan la calidad a la primera'], [r ? Math.round(M.likes / r * 100) + ' %' : '—', 'Valoraciones positivas'], [M.subs, 'Sustituciones de actividades'], [M.chats, 'Cambios pedidos por chat']];
+ $('#kpis').innerHTML = k.map(([v, l]) => `<div class="kpi"><b>${esc(v)}</b><span>${esc(l)}</span></div>`).join('');
+ $('#log').innerHTML = S.log.length ? S.log.slice(-12).reverse().map(l => `<li>${esc(l)}</li>`).join('') : '<li class="note">Sin comentarios todavía.</li>';
+}
+function after(note){
+ S.q = qc(S.it, S.p);
+ if (!S.q.pass) S.q = repair(S.it, S.p, S.R);
+ renderQC(S.q, note); renderItin(); renderKPI();
+}
+
+/* ---------- Flujo principal ---------- */
+$('#f').addEventListener('submit', async e => {
+ e.preventDefault();
+ const go = $('#go'); go.disabled = true; go.textContent = 'Generando…';
+ const t0 = performance.now();
+ try {
+  stage(1); const p = prefs(); S.p = p; await wait(250);
+  stage(3); const R = retrieve(p); S.R = R; renderRAG(R); await wait(250);
+  stage(2); const ctx = R.ok.slice(0, 26); const prompt = buildPrompt(p, ctx); $('#promptTxt').textContent = prompt; await wait(250);
+  stage(4); await wait(200);
+  let it = null, note = '';
+  if (llmOn()){
+   try {
+    it = clean(await askJSON(prompt)); S.mode = 'Generado con LLM';
+    let q = qc(it, p);
+    if (!q.pass){
+     const errs = q.res.filter(r => !r.ok).map(r => `${r.n}: ${r.det}`).join('\n');
+     try { it = clean(await askJSON(prompt + `\n\nTU PROPUESTA ANTERIOR NO SUPERÓ EL CONTROL DE CALIDAD:\n${errs}\nCorrígela y devuelve de nuevo SOLO el JSON completo.`)); note = 'El LLM corrigió su propuesta tras el primer control.'; } catch {}
+    }
+   } catch (err) { it = null; note = 'El LLM no respondió; se usó el motor de reglas.'; }
+  }
+  if (!it){ it = genRules(p, R); S.mode = 'Generado con motor de reglas (sin LLM)'; }
+  S.it = it; S.likes = {};
+  stage(5); const first = qc(it, p); if (first.pass) S.M.first++;
+  if (!first.pass) note = (note ? note + ' ' : '') + 'Los bloques que fallaban se sustituyeron automáticamente.';
+  S.M.gen++; S.M.ms += performance.now() - t0;
+  after(note); await wait(250);
+  stage(6);
+  S.log.push(`Itinerario de ${p.dias} días. ${S.mode}.`); renderKPI();
+ } catch (err) {
+  $('#itin').innerHTML = `<p class="badge bad">No se pudo generar el itinerario: ${esc(err.message)}</p>`;
+ } finally { go.disabled = false; go.textContent = 'Generar itinerario'; }
+});
+
+/* ---------- Retroalimentación ---------- */
+$('#itin').addEventListener('click', e => {
+ const like = e.target.closest('[data-like]'), sub = e.target.closest('[data-sub]');
+ if (like){ const k = like.dataset.like; S.likes[k] = !S.likes[k]; like.classList.toggle('on', S.likes[k]); if (S.likes[k]){ S.M.likes++; S.log.push(`Le gusta: ${BY[k.split('-').slice(2).join('-')]?.n || ''}.`); } else S.M.likes--; renderKPI(); }
+ if (sub){
+  const [i, j] = sub.dataset.sub.split(',').map(Number), old = BY[S.it.dias[i].bloques[j].id]?.n;
+  if (substitute(S.it, S.p, S.R, i, j)){ S.M.subs++; S.M.dislikes++; S.log.push(`Cambió «${old}» por «${BY[S.it.dias[i].bloques[j].id].n}» (día ${i + 1}).`); after('Se regeneró solo el bloque cambiado y se repitieron los controles.'); }
+  else { S.log.push(`No hay alternativa válida para «${old}» dentro del presupuesto.`); renderKPI(); sub.textContent = 'Sin alternativas'; }
+ }
+});
+$('#chatGo').addEventListener('click', async () => {
+ const req = $('#chatIn').value.trim(); if (!req || !llmOn() || !S.it) return;
+ const b = $('#chatGo'); b.disabled = true; b.textContent = 'Aplicando…'; $('#chatHint').textContent = '';
+ try {
+  const prompt = buildPrompt(S.p, S.R.ok.slice(0, 26)) + `\n\nITINERARIO ACTUAL:\n${JSON.stringify(S.it)}\n\nCAMBIO PEDIDO POR EL VIAJERO: "${req}"\nModifica SOLO la parte afectada y devuelve el JSON completo.`;
+  S.it = clean(await askJSON(prompt)); S.M.chats++; S.log.push(`Cambio pedido por chat: «${req}».`);
+  after('Cambio aplicado por el LLM y revisado por el control de calidad.'); $('#chatIn').value = '';
+ } catch { $('#chatHint').textContent = 'No se pudo aplicar el cambio. Inténtalo de nuevo con otras palabras.'; }
+ finally { b.disabled = false; b.textContent = 'Aplicar'; }
+});
+
+/* ---------- Pestañas, copia y ajuste fino ---------- */
+$('#tabs').addEventListener('click', e => {
+ const t = e.target.closest('[data-t]'); if (!t) return;
+ document.querySelectorAll('#tabs [data-t]').forEach(b => b.setAttribute('aria-selected', b === t));
+ document.querySelectorAll('.pane').forEach(p => p.hidden = p.id !== 'p-' + t.dataset.t);
+});
+document.addEventListener('click', async e => {
+ const c = e.target.closest('[data-copy]'); if (!c) return;
+ try { await navigator.clipboard.writeText($('#' + c.dataset.copy).textContent); c.textContent = 'Copiado'; } catch { c.textContent = 'Selecciona y copia'; }
+ setTimeout(() => c.textContent = 'Copiar', 1800);
+});
+$('#ftTxt').textContent = [
+ {messages: [{role: 'system', content: 'Eres un planificador de viajes experto. Usa solo el contexto dado.'}, {role: 'user', content: 'Perfil: Lisboa, 2 días, 300 €, cultura alta, vegetariano, sin coche. Contexto: [...]'}, {role: 'assistant', content: '{"dias":[{"dia":1,"bloques":[{"franja":"Mañana","id":"jeronimos"},{"franja":"Comida","id":"ccb"}]}]}'}]},
+ {messages: [{role: 'system', content: 'Eres un planificador de viajes experto. Usa solo el contexto dado.'}, {role: 'user', content: 'Perfil: Oporto, 3 días, 450 €, gastronomía alta, en pareja. Contexto: [...]'}, {role: 'assistant', content: '{"dias":[{"dia":1,"bloques":[{"franja":"Mañana","id":"livraria-lello"}]}]}'}]},
+ {messages: [{role: 'system', content: 'Eres un planificador de viajes experto. Usa solo el contexto dado.'}, {role: 'user', content: 'Perfil: Sevilla, 1 día, 120 €, aire libre alta, movilidad reducida. Contexto: [...]'}, {role: 'assistant', content: '{"dias":[{"dia":1,"bloques":[{"franja":"Mañana","id":"plaza-espana"}]}]}'}]}
+].map(r => JSON.stringify(r)).join('\n');
+renderKPI();
+}
+</script>
+</body>
+</html>
